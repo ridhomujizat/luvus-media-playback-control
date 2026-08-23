@@ -1,0 +1,123 @@
+id = "ridho.media-playback-control"
+name = "Media Playback Control"
+version = "0.1.0"
+min_luvus_version = "0.12.0"
+description = "What's playing and ⏮ ⏯ ⏭, in the Luvus Bar and the sidebar. macOS Now Playing, any app."
+platforms = ["macos"]
+
+# The spectrum analyser is a Go program (spectrum/) that taps system audio
+# through Core Audio and runs the FFT. `module install` builds it; `module
+# link` does not run build steps, so for a local checkout run it yourself:
+#   go build -o bin/spectrum ./spectrum
+[[build]]
+command = ["go", "build", "-o", "bin/spectrum", "./spectrum"]
+
+# MediaRemote is macOS-only, and on macOS 15.4+ its now-playing read APIs are
+# gated behind a private entitlement. The vendored ungive/mediaremote-adapter
+# gets around that by running inside Apple's own signed /usr/bin/perl, so there
+# is nothing to install and no entitlement of our own — see README.
+
+[[bars]]
+id = "nowplaying"
+title = "Now Playing"
+region = "top-right"
+priority = 40
+
+[[docks]]
+id = "media"
+title = "MEDIA"
+placement = "sidebar.left"
+
+# One long-lived watcher per session. `start` is idempotent — it exits at once if
+# the pidfile names a live process — so it is safe to fire from several hooks.
+# Neither bar content nor dock rows are persisted, so this is also the repaint.
+[[startup]]
+command = ["/usr/bin/perl", "media.pl", "start"]
+
+[[events]]
+on = "workspace.created"
+command = ["/usr/bin/perl", "media.pl", "start"]
+
+# Every action id below is load-bearing twice over: it is what the context menus
+# run, and it is what bar segments and dock rows point `action` at. luvus rejects
+# a push whose segment names an undeclared action ("module ... has no action X"),
+# so `media.pl test` cross-checks this list against what the renderer emits.
+
+[[actions]]
+id = "playpause"
+title = "Play / pause"
+contexts = ["workspace"]
+command = ["/usr/bin/perl", "media.pl", "playpause"]
+
+[[actions]]
+id = "next"
+title = "Next track"
+contexts = ["workspace"]
+command = ["/usr/bin/perl", "media.pl", "next"]
+
+[[actions]]
+id = "prev"
+title = "Previous track"
+contexts = ["workspace"]
+command = ["/usr/bin/perl", "media.pl", "prev"]
+
+# Value comes from the clicked row's menu entry: "+10" or "-10" seconds.
+[[actions]]
+id = "seek"
+title = "Seek"
+command = ["/usr/bin/perl", "media.pl", "seek"]
+
+[[actions]]
+id = "shuffle"
+title = "Toggle shuffle"
+command = ["/usr/bin/perl", "media.pl", "shuffle"]
+
+[[actions]]
+id = "repeat"
+title = "Cycle repeat"
+command = ["/usr/bin/perl", "media.pl", "repeat"]
+
+[[actions]]
+id = "focus"
+title = "Focus the player"
+command = ["/usr/bin/perl", "media.pl", "focus"]
+
+[[actions]]
+id = "restart"
+title = "Restart the media watcher"
+contexts = ["workspace"]
+command = ["/usr/bin/perl", "media.pl", "restart"]
+
+[[actions]]
+id = "stop"
+title = "Stop the media watcher"
+command = ["/usr/bin/perl", "media.pl", "stop"]
+
+# Two knobs, because everything else was either a number nobody can pick a value
+# for or an escape hatch for a problem nobody has. There is deliberately nothing
+# here about *which* media player to use: Now Playing reports whatever is making
+# sound — Music, Spotify, a browser tab — so there is nothing to configure.
+
+# Redraw cadence, as a choice rather than a millisecond count. The analyser is
+# asked for one frame per redraw, and each frame is a chance to push; the cost is
+# almost entirely those pushes, not the FFT.
+[[settings]]
+key = "performance"
+title = "Spectrum smoothness (higher costs more CPU)"
+type = "enum"
+options = ["smooth", "balanced", "low"]
+default = "balanced"
+
+# Height doubles as the on/off switch: "off" is just zero rows. One row of block
+# glyphs holds 8 levels, so 3 rows is 24. The dock is this many rows + 6 and
+# module docks do not scroll, so tall settings can push the buttons off a short
+# sidebar slot.
+[[settings]]
+key = "spectrum"
+title = "Audio spectrum height (dock rows)"
+type = "enum"
+# Word options, not "1"/"2"/"3": luvus parses a numeric-looking CLI value as a
+# number, which then never matches the string option, and the write is refused
+# with "expects one of its options".
+options = ["off", "short", "medium", "tall"]
+default = "medium"
