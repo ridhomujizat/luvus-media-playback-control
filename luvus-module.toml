@@ -2,7 +2,7 @@ id = "media-playback-control"
 name = "Media Playback Control"
 version = "0.1.0"
 min_luvus_version = "0.12.0"
-description = "What's playing and ⏮ ⏯ ⏭, in the Luvus Bar and the sidebar. macOS Now Playing, any app."
+description = "macOS Now Playing in the Luvus Bar and sidebar, with a real-time FFT spectrum of the system audio."
 platforms = ["macos"]
 
 # The spectrum analyser is a Go program (spectrum/) that taps system audio
