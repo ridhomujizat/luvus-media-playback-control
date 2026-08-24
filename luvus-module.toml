@@ -88,6 +88,18 @@ title = "Restart the media watcher"
 contexts = ["workspace"]
 command = ["/usr/bin/perl", "media.pl", "restart"]
 
+# Pin/unpin the source without anyone having to look up a bundle id: these read
+# the app that is playing right now and write it into the settings.
+[[actions]]
+id = "pin"
+title = "Follow only the app playing now"
+command = ["/usr/bin/perl", "media.pl", "pin"]
+
+[[actions]]
+id = "unpin"
+title = "Follow whatever is playing"
+command = ["/usr/bin/perl", "media.pl", "unpin"]
+
 [[actions]]
 id = "stop"
 title = "Stop the media watcher"
@@ -121,3 +133,33 @@ type = "enum"
 # with "expects one of its options".
 options = ["off", "short", "medium", "tall"]
 default = "medium"
+
+# Which app the widget follows. "auto" is whatever currently holds Now Playing,
+# which is convenient until a browser ad or a video steals the slot mid-song and
+# overwrites your track. Pinning a source makes everything else invisible.
+#
+# The list is short on purpose: a hardcoded bundle id that turns out to be wrong
+# just looks broken. Anything not listed goes through "custom" — and the title
+# row's right-click menu will pin whatever is playing right now, so you never
+# have to know a bundle id.
+[[settings]]
+key = "source"
+title = "Music source"
+type = "enum"
+options = ["auto", "apple-music", "spotify", "custom"]
+default = "auto"
+
+[[settings]]
+key = "source_bundle"
+title = "Custom source bundle id (source = custom)"
+type = "string"
+default = ""
+
+# A row above the spectrum naming the app the widget is following, and whether
+# it is locked to it. Clicking the row pins or unpins, so a wrong pin is always
+# recoverable from the dock itself — it shows even when nothing is playing.
+[[settings]]
+key = "show_source"
+title = "Show the source app above the spectrum"
+type = "bool"
+default = true

@@ -91,23 +91,52 @@ A shell version would need a second process just for the timer.
 
 ## Settings
 
-Two, because every other knob was either a number nobody can pick a value for
-or an escape hatch for a problem nobody has.
+Five. Two of them replaced five vaguer ones; the source pair and the source-row
+toggle came later.
 
 | key | default | |
 |---|---|---|
 | `performance` | `balanced` | `smooth` / `balanced` / `low` — redraw cadence (16 / 10 / 4 fps) |
 | `spectrum` | `medium` | `off` / `short` / `medium` / `tall` — height in dock rows (0 / 2 / 3 / 4) |
+| `source` | `auto` | `auto` / `apple-music` / `spotify` / `custom` — which app to follow |
+| `source_bundle` | *(empty)* | bundle id used when `source = custom` |
+| `show_source` | `true` | source row above the spectrum, which is also the pin control |
 
 **They apply immediately.** luvus passes settings in the environment, but only
 at spawn — and the watcher outlives every change you make. So the environment
 seeds the values and `settings.json` is polled for changes afterwards; flipping
 `spectrum` stops or restarts the analyser in place, no restart needed.
 
-There is deliberately nothing here about **which** media player to use. Now
-Playing reports whatever is making sound, so there is nothing to configure — and
-the title row's right-click menu names the app it currently sees
-(“⧉ Open Brave Browser”), which both tells you and takes you there.
+### Following one app
+
+`auto` shows whatever holds Now Playing, which is fine until a browser ad or a
+video steals the slot mid-song and overwrites your track. Pinning a source makes
+everything else invisible: a foreign payload is treated exactly like an empty
+one, so the grace period holds your track rather than letting the intruder
+through.
+
+The dock's first row names the app being followed and whether it is locked to
+it — `○ Spotify` while following anything, `◉ Spotify` when pinned — and
+clicking it pins or unpins. It is drawn even when nothing is playing, so a pin
+to the wrong app is always recoverable from the dock rather than only from
+Settings. Turn it off with `show_source`.
+
+**You never need to look up a bundle id.** The title row's right-click menu
+offers “◉ Follow Brave Browser” — naming whatever is playing right now —
+and writes `source = custom` plus the id for you. “○ Follow any app” puts it
+back. The named options exist for the two common cases; the list is short on
+purpose, because a hardcoded bundle id that turns out to be wrong is
+indistinguishable from the feature being broken.
+
+Transport follows the pin too. MediaRemote sends to whatever *it* thinks is
+playing, which is not necessarily your pinned app — so for apps with an
+AppleScript media dictionary (Music, Spotify) the command is addressed to the
+app directly, falling back to MediaRemote for everything else.
+
+A source change is applied to what is already on screen, via a one-shot
+`adapter get`: the stream only speaks when something changes, so switching
+would otherwise leave the old app's track showing, or blank the widget until
+the next song.
 
 ## The spectrum is real
 
@@ -243,6 +272,14 @@ Now Playing is a request, and apps answer only what they implement:
 - **Settings reach a running command only at spawn.** A long-lived watcher has
   to poll `$LUVUS_MODULE_CONFIG_DIR/settings.json` itself, or every toggle looks
   broken until the user restarts it.
+- **Seed settings by scanning `LUVUS_SETTING_*`, not from a hand-written list.**
+  A list silently forgets whichever setting was added last, and an unseeded one
+  sits at its code default in every spawned process — which reads as the feature
+  being ignored. Reading `settings.json` afterwards also makes verbs run straight
+  from a shell agree with what luvus shows.
+- **File-scope `my $x = ...` runs in file order.** Anything called above its
+  declaration sees `undef`, with no warning until it is used. Bitten twice here:
+  once by a glyph table, once by the settings path.
 - **The `separator` segment draws a dot.** If you do not want a `·` in the bar,
   do not use it — space the segments yourself with leading spaces, which you have
   to do anyway.
@@ -256,7 +293,7 @@ Now Playing is a request, and apps answer only what they implement:
 ## Debugging
 
 ```sh
-/usr/bin/perl media.pl test                       # 49 checks, non-zero if any fail
+/usr/bin/perl media.pl test                       # 65 checks, non-zero if any fail
 /usr/bin/perl media.pl dump                       # exactly what the bar and dock get
 luvus module log ridho.media-playback-control     # what the actions did
 cat ~/.luvus/modules/state/ridho.media-playback-control/daemon.log

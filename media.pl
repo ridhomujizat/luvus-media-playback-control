@@ -63,16 +63,22 @@ my $PROG_W    = 10;                                # cells in the dock's ▓░ 
 my $SPEC_BARS = 16;                                # also the width rows align to
 my @BARS;          # newest frame from the analyser, 0..1 per band
 my %APP_NAME;      # bundle id -> display name; a lookup costs a subprocess
+my $SOURCE = '';   # bundle id the widget follows; empty means whatever plays
+my $SHOW_SOURCE = 1;   # draw the source row above the spectrum
+
+# Named sources. Kept deliberately short — a wrong bundle id silently never
+# matches, which looks identical to the feature being broken.
+my %SOURCE_OF = ('apple-music' => 'com.apple.Music', 'spotify' => 'com.spotify.client');
+
+# Apps whose AppleScript dictionary has the standard media suite. Transport for
+# a pinned source has to go to that app, not to whatever MediaRemote thinks is
+# playing — otherwise pausing a pinned Spotify pauses the browser instead.
+my %SCRIPTABLE = ('com.apple.Music' => 1, 'com.spotify.client' => 1);
 
 # How long an empty payload counts as a gap rather than a stop. Skipping a track
 # makes the player report blank metadata for a beat before the next one lands;
 # without this the dock flashes "nothing playing" between every song.
 my $EMPTY_GRACE = 1.5;
-
-# Seed from the environment luvus spawned us with; reload_settings takes over
-# from there. Both paths go through apply_settings so there is one conversion.
-apply_settings({ performance => $ENV{LUVUS_SETTING_PERFORMANCE},
-                 spectrum    => $ENV{LUVUS_SETTING_SPECTRUM} });
 
 # luvus passes settings in the environment, but only at spawn — and the watcher
 # outlives every settings change the user makes. So the environment seeds the
@@ -93,6 +99,14 @@ sub apply_settings {
                : $spec =~ /^([0-6])$/    ? $1            # tolerate an older numeric value
                :                           $rows_for{medium};
     $SPECTRUM  = $SPEC_ROWS > 0 ? 1 : 0;
+
+    my $src = $s->{source} || 'auto';
+    $SOURCE = $src eq 'auto'   ? ''
+            : $src eq 'custom' ? ($s->{source_bundle} // '')
+            :                    ($SOURCE_OF{$src} // '');
+    $SOURCE =~ s/^\s+|\s+$//g;
+
+    $SHOW_SOURCE = flag($s->{show_source}, 1);
 }
 
 # Returns true when the file changed, so the caller knows to restart the analyser.
@@ -105,6 +119,22 @@ sub reload_settings {
     apply_settings($s);
     return 1;
 }
+
+# Seed from the environment luvus spawned us with; reload_settings takes over
+# from there. Both paths go through apply_settings so there is one conversion.
+#
+# Built by scanning the environment rather than naming each key: a hand-written
+# list silently forgets whatever setting was added last, and a setting that is
+# never seeded sits at its code default in every freshly spawned process — the
+# watcher at startup and every action verb included.
+apply_settings({ map { lc(substr($_, length 'LUVUS_SETTING_')) => $ENV{$_} }
+                 grep { /^LUVUS_SETTING_/ } keys %ENV });
+
+# ...then let the persisted file win. The environment is only present when luvus
+# spawned us, so a verb run straight from a shell would otherwise report the
+# code defaults rather than the settings actually in force.
+reload_settings();
+
 
 # The player's display name, for the menu entry that focuses it. mdfind avoids
 # the Automation permission an AppleScript name lookup would need, and the answer
@@ -134,13 +164,15 @@ my %VERBS = (
     start     => \&do_start,
     stop      => \&do_stop,
     restart   => sub { do_stop(); do_start() },
-    playpause => sub { adapter_run('send', MR_TOGGLE) },
-    next      => sub { adapter_run('send', MR_NEXT) },
-    prev      => sub { adapter_run('send', MR_PREV) },
+    playpause => sub { transport(MR_TOGGLE, 'playpause') },
+    next      => sub { transport(MR_NEXT,   'next track') },
+    prev      => sub { transport(MR_PREV,   'previous track') },
     seek      => \&do_seek,
     shuffle   => \&do_shuffle,
     repeat    => \&do_repeat,
     focus     => \&do_focus,
+    pin       => \&do_pin,
+    unpin     => \&do_unpin,
     test      => \&do_test,
     dump      => \&do_dump,
 );
@@ -254,6 +286,7 @@ sub watch {
             my $msg = eval { $J->decode($line) } or next;
             next unless ($msg->{type} // '') eq 'data';
             %state = %{ $msg->{payload} || {} };    # --no-diff: every line is complete
+            %state = () unless from_source(\%state);   # not our source: ignore it
             if (playing_something(\%state)) { %held = %state; $empty_since = 0 }
             elsif (!$empty_since)            { $empty_since = time() }
         }
@@ -262,6 +295,13 @@ sub watch {
         # environment it was spawned with is a snapshot, so poll the file instead.
         if (reload_settings()) {
             %last = ();                             # force a repaint at the new size
+            # Re-seed from a one-shot read: the stream only emits on change, so
+            # a source switch would otherwise leave the old app's track on screen
+            # (widening) or an empty widget until the next song (narrowing).
+            my $fresh = adapter_get();
+            %state = ($fresh && from_source($fresh)) ? %$fresh : ();
+            if (playing_something(\%state)) { %held = %state; $empty_since = 0 }
+            else { %held = () unless from_source(\%held); $empty_since = time() }
             if ($spec) {
                 $sel->remove($spec); $spec_sel->remove($spec);
                 kill 'TERM', $spec_pid if $spec_pid;
@@ -405,6 +445,19 @@ sub spectrum_lines {
     return @lines;
 }
 
+# Names the app the widget is following and whether it is locked to it, and is
+# itself the pin/unpin control. Drawn even when nothing is playing, so a pin to
+# the wrong app is always recoverable from the dock rather than only from
+# Settings.
+sub source_row {
+    my ($s) = @_;
+    return { text => '◉ ' . app_label($SOURCE), action => 'unpin' }
+        if length $SOURCE;
+    my $b = bundle($s);
+    return { text => '○ any app' } unless $b;
+    return { text => '○ ' . app_label($b), action => 'pin' };
+}
+
 # Rows, top to bottom. Module docks do not scroll — draw_module_dock takes only
 # as many as the slot is tall — so this is $SPEC_ROWS + 6 and no more.
 #
@@ -416,11 +469,12 @@ sub spectrum_lines {
 # *segments* each carry their own action.
 sub dock_rows {
     my ($s) = @_;
-    return [ { text => 'nothing playing' } ] unless playing_something($s);
+    my @lead = $SHOW_SOURCE ? (source_row($s)) : ();
+    return [ @lead, { text => 'nothing playing' } ] unless playing_something($s);
 
     my $is_playing = $s->{playing} ? 1 : 0;
     my $pad = '  ';
-    my @rows;
+    my @rows = @lead;
 
     push @rows, map { { text => $pad . $_ } } spectrum_lines() if $SPECTRUM;
 
@@ -432,6 +486,9 @@ sub dock_rows {
             # Names the app Now Playing is reporting, which is the answer to
             # "which player is this actually reading?" — and focuses it.
             { title => '⧉  Open ' . app_label(bundle($s)), action => 'focus' },
+            ( length $SOURCE
+              ? { title => '○  Follow any app',     action => 'unpin' }
+              : { title => '◉  Follow ' . app_label(bundle($s)), action => 'pin' } ),
             { title => '', action => '' },
             { title => '⏪  Back 10s',        action => 'seek', value => '-10' },
             { title => '⏩  Forward 10s',     action => 'seek', value => '+10' },
@@ -502,6 +559,15 @@ sub elapsed_now {
     return $e;
 }
 
+# True when a payload comes from the app we follow. A foreign one is treated
+# exactly like an empty payload, so the grace period holds our track on screen
+# instead of letting an ad or a video overwrite it.
+sub from_source {
+    my ($s) = @_;
+    return 1 unless length $SOURCE;
+    return lc(bundle($s) // '') eq lc($SOURCE) ? 1 : 0;
+}
+
 sub playing_something {
     my ($s) = @_;
     return (length($s->{title} // '') || length($s->{artist} // '')) ? 1 : 0;
@@ -516,6 +582,43 @@ sub bundle {
 }
 
 # ---------------------------------------------------------------- controls
+
+# MediaRemote sends to whatever it considers the now-playing app, which is not
+# necessarily the one we follow. When a pinned app can be scripted, address it
+# directly; otherwise MediaRemote is still the best available aim.
+sub transport {
+    my ($mr_command, $applescript) = @_;
+    if (length $SOURCE && $SCRIPTABLE{$SOURCE}) {
+        return 0 if run('/usr/bin/osascript', '-e',
+                        qq{tell application id "$SOURCE" to $applescript});
+    }
+    return adapter_run('send', $mr_command);
+}
+
+sub module_id { return $ENV{LUVUS_MODULE_ID} || 'ridho.media-playback-control' }
+
+# Pin to whatever is playing right now. This is the whole answer to "where do I
+# find a bundle id" — you do not, you press this while the app you want is
+# playing.
+sub do_pin {
+    my $s = load_state() or return fail('nothing playing to follow');
+    my $b = bundle($s)   or return fail('that player reports no app id');
+    run(@LUVUS, 'module', 'settings', module_id(), 'source_bundle', $b)
+        or return fail('could not save the source');
+    run(@LUVUS, 'module', 'settings', module_id(), 'source', 'custom')
+        or return fail('could not save the source');
+    return note('now following ' . app_label($b));
+}
+
+sub do_unpin {
+    run(@LUVUS, 'module', 'settings', module_id(), 'source', 'auto')
+        or return fail('could not clear the source');
+    return note('now following whatever is playing');
+}
+
+# fail() reports a problem; this reports a result. Both have to be toasts,
+# because a module command's output only reaches `luvus module log`.
+sub note { run(@LUVUS, 'ui', 'toast', $_[0]); return 0 }
 
 sub do_seek {
     my $delta = $ENV{LUVUS_MODULE_ROW_VALUE} // '';
@@ -620,7 +723,7 @@ sub do_test {
     # push a silent no-op, so this is the check that matters most.
     my $none = {};
     $check->('empty state → no bar widget',    !defined bar_content($none));
-    $check->('empty state → one dock row',     @{ dock_rows($none) } == 1);
+    $check->('empty state → source row + notice', @{ dock_rows($none) } == 2);
 
     my $full = { title => 'Bohemian Rhapsody', artist => 'Queen',
                  album => 'A Night at the Opera', duration => 355, elapsedTime => 134,
@@ -632,10 +735,13 @@ sub do_test {
     $check->('compact bar stays short',        @{ bar_compact($full) } <= 3);
     my $rows = dock_rows($full);
     my ($g_prev, $g_pause, $g_play, $g_next) = glyphs();
-    $check->('playing → SPEC_ROWS + 6 dock rows', @$rows == $SPEC_ROWS + 6);
-    $check->('spectrum rows sit above title',
-             !grep { ($rows->[$_]{text} // '') !~ /^\s*[ ▁▂▃▄▅▆▇█]+$/ } 0 .. $SPEC_ROWS - 1);
-    $check->('title row follows the spectrum',  ref $rows->[$SPEC_ROWS]{menu} eq 'ARRAY');
+    # Indices are counted from the title row, not from 0: a leading source row
+    # shifts everything, and hard-coded offsets are what broke last time.
+    my $t = 0; $t++ until $rows->[$t]{text} =~ /^♪ /;
+    $check->('playing → SPEC_ROWS + 7 dock rows', @$rows == $SPEC_ROWS + 7);
+    $check->('spectrum rows sit just above the title',
+             !grep { ($rows->[$_]{text} // '') !~ /^\s*[ ▁▂▃▄▅▆▇█]+$/ } $t - $SPEC_ROWS .. $t - 1);
+    $check->('title row carries the menu',      ref $rows->[$t]{menu} eq 'ARRAY');
     # One control per row, each with its own action: a dock row has exactly one
     # click target, so a shared row would run the same action for all three.
     $check->('prev/pause/next each own a row',
@@ -649,7 +755,7 @@ sub do_test {
              $rows->[-3]{text} =~ /prev$/ && $rows->[-2]{text} =~ /pause$|play$/
              && $rows->[-1]{text} =~ /next$/);
     $check->('transport width matches the spectrum',
-             length($rows->[-1]{text}) == length($rows->[0]{text}));
+             length($rows->[-1]{text}) == length($rows->[$t - 1]{text}));
     $check->('progress bar is PROG_W wide',    length(progress_bar($full)) == $PROG_W);
 
     my @lines = spectrum_lines();
@@ -729,6 +835,51 @@ sub do_test {
     $check->('an older numeric value still maps', $SPEC_ROWS == 2);
     apply_settings({ performance => 'balanced', spectrum => 'medium' });   # restore
 
+    # The source row is also the pin control, so it has to be present and
+    # correctly wired in both directions — including when nothing is playing,
+    # or a wrong pin would be unrecoverable from the dock.
+    apply_settings({ source => 'auto', show_source => 1 });
+    my $srow = source_row($full);
+    $check->('auto source row offers to pin',  $srow->{action} eq 'pin');
+    $check->('auto source row names the app',  $srow->{text} =~ /^○ /);
+    apply_settings({ source => 'apple-music', show_source => 1 });
+    $srow = source_row($full);
+    $check->('pinned source row offers unpin', $srow->{action} eq 'unpin');
+    $check->('pinned source row is marked',    $srow->{text} =~ /^◉ \S/);
+    $check->('source row survives the empty state',
+             dock_rows({})->[0]{action} eq 'unpin' && @{ dock_rows({}) } == 2);
+    apply_settings({ source => 'auto', show_source => 0 });
+    $check->('show_source off drops the row',
+             dock_rows($full)->[0]{text} !~ /^[○◉]/ && @{ dock_rows({}) } == 1);
+    apply_settings({ source => 'auto', show_source => 1 });
+    $check->('show_source on adds exactly one row',
+             @{ dock_rows($full) } == $SPEC_ROWS + 7);
+
+    # Following one app is the whole point of the source setting: a browser ad
+    # stealing the Now Playing slot must not overwrite the pinned track.
+    apply_settings({ source => 'auto' });
+    $check->('auto follows anything',      $SOURCE eq '' && from_source($full));
+    apply_settings({ source => 'spotify' });
+    $check->('named source resolves',      $SOURCE eq 'com.spotify.client');
+    $check->('named source rejects others', !from_source($full));
+    apply_settings({ source => 'apple-music' });
+    $check->('pinned app is accepted',
+             from_source({ bundleIdentifier => 'com.apple.Music', title => 'x' }));
+    $check->('bundle match ignores case',
+             from_source({ bundleIdentifier => 'COM.APPLE.MUSIC', title => 'x' }));
+    $check->('a browser child resolves to its parent',
+             from_source({ bundleIdentifier => 'com.apple.WebKit.GPU',
+                           parentApplicationBundleIdentifier => 'com.apple.Music',
+                           title => 'x' }));
+    apply_settings({ source => 'custom', source_bundle => 'com.brave.Browser' });
+    $check->('custom source resolves',     $SOURCE eq 'com.brave.Browser');
+    $check->('custom source filters',
+             from_source({ bundleIdentifier => 'com.brave.Browser', title => 'x' })
+             && !from_source({ bundleIdentifier => 'com.microsoft.edgemac', title => 'x' }));
+    apply_settings({ source => 'custom' });          # custom with nothing filled in
+    $check->('empty custom falls back to auto', $SOURCE eq '' && from_source($full));
+    apply_settings({ source => 'auto' });            # restore
+
     # The analyser is a separate program. Say whether it is built, and whether it
     # can actually reach the audio tap on this machine.
     my $specbin = "$root/bin/spectrum";
@@ -771,6 +922,16 @@ sub manifest_actions {
 # ---------------------------------------------------------------- plumbing
 
 sub adapter_cmd { return ('/usr/bin/perl', $adapter_pl, $framework, @_) }
+
+# The stream only speaks when something changes, so anything that needs the
+# current state *now* — a source switch, for one — has to ask for it.
+sub adapter_get {
+    open(my $g, '-|', adapter_cmd('get')) or return undef;
+    my $out = do { local $/; <$g> };
+    close $g;
+    my $j = eval { $J->decode($out // '') };
+    return ref $j eq 'HASH' ? $j : undef;
+}
 
 sub adapter_run {
     my ($cmd, @args) = @_;
