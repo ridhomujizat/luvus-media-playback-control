@@ -1,4 +1,4 @@
-id = "ridho.media-playback-control"
+id = "media-playback-control"
 name = "Media Playback Control"
 version = "0.1.0"
 min_luvus_version = "0.12.0"

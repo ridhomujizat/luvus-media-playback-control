@@ -240,7 +240,7 @@ Now Playing is a request, and apps answer only what they implement:
 ## Gotchas found the hard way
 
 - **Bar widget ids are bare.** `--id nowplaying`, not
-  `--id ridho.media-playback-control:nowplaying` — though the config file stores
+  `--id media-playback-control:nowplaying` — though the config file stores
   the namespaced form.
 - **A segment's `action` must name an action declared in this manifest**, or the
   whole push is rejected with `module ... has no action X`. `media.pl test`
@@ -288,15 +288,15 @@ Now Playing is a request, and apps answer only what they implement:
   and one malformed row makes the whole push a silent no-op. Rows here are built
   with `JSON::PP->encode`, never string concatenation.
 - **`luvus module link` does not re-read a changed manifest.** After editing it:
-  `luvus module unlink ridho.media-playback-control && luvus module link "$PWD"`.
+  `luvus module unlink media-playback-control && luvus module link "$PWD"`.
 
 ## Debugging
 
 ```sh
 /usr/bin/perl media.pl test                       # 65 checks, non-zero if any fail
 /usr/bin/perl media.pl dump                       # exactly what the bar and dock get
-luvus module log ridho.media-playback-control     # what the actions did
-cat ~/.luvus/modules/state/ridho.media-playback-control/daemon.log
+luvus module log media-playback-control     # what the actions did
+cat ~/.luvus/modules/state/media-playback-control/daemon.log
 ```
 
 `dump` matters because there is no way to read a dock's content back out of

@@ -84,7 +84,7 @@ my $EMPTY_GRACE = 1.5;
 # outlives every settings change the user makes. So the environment seeds the
 # values and settings.json is polled for changes afterwards.
 my $config_dir    = $ENV{LUVUS_MODULE_CONFIG_DIR}
-                 || "$ENV{HOME}/.luvus/modules/config/ridho.media-playback-control";
+                 || "$ENV{HOME}/.luvus/modules/config/media-playback-control";
 my $settings_file = "$config_dir/settings.json";
 my $settings_mtime = 0;
 
@@ -595,7 +595,7 @@ sub transport {
     return adapter_run('send', $mr_command);
 }
 
-sub module_id { return $ENV{LUVUS_MODULE_ID} || 'ridho.media-playback-control' }
+sub module_id { return $ENV{LUVUS_MODULE_ID} || 'media-playback-control' }
 
 # Pin to whatever is playing right now. This is the whole answer to "where do I
 # find a bundle id" — you do not, you press this while the app you want is
