@@ -1,8 +1,11 @@
 # Media Playback Control — a luvus module
 
-What's playing, and ⏮ ⏯ ⏭, without leaving the terminal. Reads macOS **Now
+What's playing, and ◀◀ ▶ ▶▶, without leaving the terminal. Reads macOS **Now
 Playing**, so it works with whatever is actually making sound — Music, Spotify,
-a browser tab — not one hardcoded app.
+a browser tab — not one hardcoded app. The spectrum is a real FFT of the system
+audio, not an animation.
+
+![The bar widget and the MEDIA dock, both live](docs/screenshot.png)
 
 ```
 top-right bar
